@@ -148,8 +148,9 @@ BC_AUTO_TEST_CASE(admin__native_configuration__json__admin)
 {
     const auto response = get_json("/v1/configuration?format=json");
     const auto& admin = response.at("admin").as_object();
-    BC_REQUIRE_EQUAL(admin.size(), 4u);
+    BC_REQUIRE_EQUAL(admin.size(), 5u);
     BC_REQUIRE(admin.at("accounts").as_object().empty());
+    BC_REQUIRE(!admin.at("metrics_enabled").as_bool());
     BC_REQUIRE_EQUAL(admin.at("cores").to_number<uint64_t>(), database::cores());
     BC_REQUIRE_EQUAL(admin.at("memory").to_number<uint64_t>(), database::physical_memory());
     BC_REQUIRE(admin.at("disk").is_number());
@@ -625,6 +626,12 @@ static system::json::value family_of(const system::json::value& metrics,
 }
 
 BC_FIXTURE_TEST_SUITE(admin_metrics_tests, admin_metrics_setup_fixture)
+
+BC_AUTO_TEST_CASE(admin__native_configuration__metrics_enabled__true)
+{
+    const auto response = get_json("/v1/configuration?format=json");
+    BC_REQUIRE(response.at("admin").at("metrics_enabled").as_bool());
+}
 
 BC_AUTO_TEST_CASE(admin__metrics__format_text__exposition)
 {

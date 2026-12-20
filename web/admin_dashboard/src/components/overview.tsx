@@ -20,6 +20,7 @@ import { serverIdentity, type AdminHost, type AdminMetricsState } from '@/lib/ad
 import { POOL_STALE_AFTER_MS, type NativeConfiguration, type NativeFees } from '@/lib/native-contract';
 import { PAGE_TITLE } from '@/lib/styles';
 import { MetricIcon, MetricItem } from './metric-item';
+import { MetricsNotice } from './metrics';
 import { NodeSyncProgress } from './node-sync-progress';
 import { TelemetryDashboard } from './telemetry-dashboard';
 
@@ -253,6 +254,13 @@ export function Overview({
         </div>
       </div>
 
+      {(metricsDisabled || adminMetrics.status === 'unavailable') && (
+        <MetricsNotice
+          key={`${endpoints.adminUrl}:${adminMetrics.status}`}
+          status={adminMetrics.status}
+          dismissFor={endpoints.adminUrl}
+        />
+      )}
       <TelemetryDashboard metrics={metrics} metricsDisabled={metricsDisabled} host={host} />
 
       <section className="grid gap-6 xl:grid-cols-2">
@@ -455,6 +463,7 @@ function ServerSummary({
   const unavailable = {
     loading: 'Waiting for metrics',
     disabled: 'Metrics disabled',
+    unavailable: 'Metrics unavailable',
     failed: 'Metrics unavailable',
     ready: 'Not reported by the server',
   }[state.status];

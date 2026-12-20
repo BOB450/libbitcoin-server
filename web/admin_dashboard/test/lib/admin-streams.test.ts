@@ -67,6 +67,7 @@ class Socket extends EventTarget {
 // The initial reads use request sockets. Subscriptions share the stream socket.
 class QuerySocket extends Socket {
   static queries = 0;
+  static metricsEnabled: boolean | undefined;
   static reply: ReturnType<typeof metrics> | null = metrics(100);
   static fail = false;
   static delayed: QuerySocket | null = null;
@@ -79,7 +80,9 @@ class QuerySocket extends Socket {
   }
   send(target: string) {
     if (target.includes('/metrics')) QuerySocket.queries++;
-    const host = { admin: { accounts: {}, cores: 1, memory: 100, disk: 100 } };
+    const host = {
+      admin: { accounts: {}, cores: 1, memory: 100, disk: 100, metrics_enabled: QuerySocket.metricsEnabled },
+    };
     queueMicrotask(() => {
       if (QuerySocket.fail) this.close();
       else if (target.includes('configuration')) this.receive(host);
@@ -127,6 +130,7 @@ function setup(endpoint: string, { start = 1_800_000_000_000, nativeEndpoint = e
 
 afterEach(() => {
   QuerySocket.queries = 0;
+  QuerySocket.metricsEnabled = undefined;
   QuerySocket.reply = metrics(100);
   QuerySocket.fail = false;
   QuerySocket.delay = false;
@@ -412,18 +416,58 @@ test('admin_streams__late_query__cannot_replace_live_values', async () => {
   store.stop();
 });
 
-test('admin_streams__missing_initial_snapshot__recovers_on_first_push', async () => {
+test('admin_streams__disabled_in_configuration__skips_fallback_until_reconnect', async () => {
+  QuerySocket.metricsEnabled = false;
+  const { store, streams } = setup('http://disabled.test');
+  await vi.advanceTimersByTimeAsync(1);
+  expect(store.getAdminMetrics().status).toBe('disabled');
+  await vi.advanceTimersByTimeAsync(2 * ADMIN_METRICS_RETRY_MS);
+  expect(QuerySocket.queries).toBe(0);
+
+  streams[0].close();
+  QuerySocket.metricsEnabled = true;
+  await vi.advanceTimersByTimeAsync(1000);
+  streams[1].open();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(store.getAdminMetrics().status).toBe('loading');
+  await vi.advanceTimersByTimeAsync(ADMIN_METRICS_RETRY_MS);
+  expect(store.getAdminMetrics()).toMatchObject({ status: 'ready', families: metrics(100) });
+  store.stop();
+});
+
+test('admin_streams__late_configuration__cannot_suppress_a_live_snapshot', async () => {
+  QuerySocket.metricsEnabled = false;
+  const { store, streams } = setup('http://late-configuration.test');
+  streams[0].receive(metrics(200));
+  await vi.advanceTimersByTimeAsync(1);
+  expect(store.getAdminMetrics()).toMatchObject({ status: 'ready', families: metrics(200) });
+  store.stop();
+});
+
+test('admin_streams__enabled_without_snapshot__waits_for_first_push', async () => {
+  QuerySocket.metricsEnabled = true;
   QuerySocket.reply = null;
   const {
     store,
     streams: [stream],
-  } = setup('http://unavailable.test');
+  } = setup('http://starting.test');
   await vi.advanceTimersByTimeAsync(ADMIN_METRICS_RETRY_MS + 1);
-  expect(store.getAdminMetrics().status).toBe('disabled');
+  expect(store.getAdminMetrics().status).toBe('loading');
   stream.receive({ notify: 'metrics', data: metrics(400) });
   await vi.advanceTimersByTimeAsync(11000);
   expect(store.getAdminMetrics()).toMatchObject({ status: 'ready', families: metrics(400) });
   expect(stream.sent.filter((path) => path === '/v1/metrics/subscribe')).toHaveLength(1);
+  store.stop();
+});
+
+test('admin_streams__legacy_server_without_snapshot__reports_unavailable_and_retries', async () => {
+  QuerySocket.reply = null;
+  const { store } = setup('http://unavailable.test');
+  await vi.advanceTimersByTimeAsync(ADMIN_METRICS_RETRY_MS + 1);
+  expect(store.getAdminMetrics().status).toBe('unavailable');
+  QuerySocket.reply = metrics(400);
+  await vi.advanceTimersByTimeAsync(ADMIN_METRICS_RETRY_MS);
+  expect(store.getAdminMetrics()).toMatchObject({ status: 'ready', families: metrics(400) });
   store.stop();
 });
 

@@ -226,6 +226,7 @@ void protocol_native::handle_get_configuration(const code& ec,
         model.emplace("admin", json::object
         {
             { "accounts", std::move(accounts) },
+            { "metrics_enabled", node.metrics.enabled },
             { "cores", database::cores() },
             { "memory", database::physical_memory() },
             { "disk", disk }

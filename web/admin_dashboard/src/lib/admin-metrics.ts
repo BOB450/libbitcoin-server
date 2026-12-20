@@ -4,14 +4,12 @@ import { parseMetrics, sampleKey, type MetricFamily, type MetricSample } from '.
 import { SocketQueryError, socketQuery } from './socket-query';
 
 export const ADMIN_METRICS_RETRY_MS = 10_000;
-
-/** The notice shown where metrics are disabled by the server. */
-export const METRICS_DISABLED = 'Metrics are disabled; set enable = true under [metrics] in the node configuration.';
 const REQUEST_TIMEOUT_MS = 10_000;
 
 const hostSchema = z.object({
   admin: z.object({
     accounts: z.record(z.string(), z.string()),
+    metrics_enabled: z.boolean().optional(),
     cores: z.number().int().positive(),
     memory: z.number().int().nonnegative(),
     disk: z.number().int().nonnegative().nullable(),
@@ -408,6 +406,7 @@ export type AdminMetricId = string;
 export type AdminMetricsState =
   | { status: 'loading' }
   | { status: 'disabled'; time: number }
+  | { status: 'unavailable'; time: number }
   | { status: 'failed'; time: number; message: string }
   | {
       status: 'ready';
@@ -583,7 +582,7 @@ function scheduleRead(
 // Query only if it has delivered neither within one retry interval.
 export function watchAdminMetrics(
   endpoint: string,
-  receive: (state: Exclude<AdminMetricsState, { status: 'loading' }>, update: AdminMetricsUpdate) => void,
+  receive: (state: AdminMetricsState & { time: number }, update: AdminMetricsUpdate) => void,
   now: () => number = Date.now
 ) {
   let stopped = false;
@@ -600,17 +599,6 @@ export function watchAdminMetrics(
     previous = values;
   };
 
-  const stopHost = scheduleRead(async (signal) => {
-    const result = await fetchHost(endpoint, signal);
-    if (signal.aborted) return 'done';
-    host = result;
-    if (host && latest) {
-      latest = { ...latest, host };
-      receive(latest, 'host');
-    }
-    return 'done';
-  }, 0);
-
   const stopFallback = scheduleRead(
     async (signal) => {
       const text = await socketQuery(endpoint, '/v1/metrics?format=json', signal);
@@ -621,11 +609,26 @@ export function watchAdminMetrics(
     (error) => {
       latest = undefined;
       const time = now();
-      if (error instanceof SocketQueryError && error.status === 404)
-        receive({ status: 'disabled', time }, 'snapshot');
-      else receive({ status: 'failed', time, message: errorText(error) }, 'snapshot');
+      // A 404 also precedes the first collection. Older servers omit the flag.
+      if (error instanceof SocketQueryError && error.status === 404) {
+        receive({ status: host?.metrics_enabled ? 'loading' : 'unavailable', time }, 'snapshot');
+      } else receive({ status: 'failed', time, message: errorText(error) }, 'snapshot');
     }
   );
+
+  const stopHost = scheduleRead(async (signal) => {
+    const result = await fetchHost(endpoint, signal);
+    if (signal.aborted) return 'done';
+    host = result;
+    if (host && latest) {
+      latest = { ...latest, host };
+      receive(latest, 'host');
+    } else if (host?.metrics_enabled === false && !previous) {
+      stopFallback();
+      receive({ status: 'disabled', time: now() }, 'host');
+    }
+    return 'done';
+  }, 0);
 
   return {
     onMetrics(families: MetricFamily[], snapshot: boolean) {

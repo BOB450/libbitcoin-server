@@ -1,9 +1,10 @@
 import { ErrorPanel } from './error-notice';
+import { MetricIcon } from './metric-item';
 import { Spinner } from '@/components/spinner';
 import { useMemo, useState, useSyncExternalStore } from 'react';
 import { formatTimestamp } from '@/lib/format';
 import { sampleKey } from '@/lib/metric-families';
-import { METRICS_DISABLED, type AdminMetricsState } from '@/lib/admin-metrics';
+import type { AdminMetricsState } from '@/lib/admin-metrics';
 import type { WorkerMetricsStore } from '@/lib/worker-metrics-store';
 import { HEADER_ACTION, PAGE_SUBTITLE, PAGE_TITLE } from '@/lib/styles';
 
@@ -17,6 +18,89 @@ function formatValue(value: number): string {
 
 function formatChange(change: number): string {
   return `${change > 0 ? '+' : ''}${formatValue(change)}`;
+}
+
+export function MetricsNotice({
+  status,
+  dismissFor,
+}: {
+  status: 'disabled' | 'unavailable';
+  dismissFor?: string;
+}) {
+  // Only the overview can be dismissed. Keep setup help on the Metrics page.
+  const key = dismissFor && `libbitcoinAdminMetricsNotice:${new URL(dismissFor).origin}:${status}`;
+  const [dismissed, setDismissed] = useState(() => {
+    try {
+      return !!key && localStorage.getItem(key) === 'dismissed';
+    } catch {
+      return false;
+    }
+  });
+  if (dismissed) return null;
+
+  return (
+    <div
+      className={
+        status === 'disabled'
+          ? 'flex items-start rounded-xl border border-amber-300/30 bg-amber-300/5 text-sm'
+          : 'flex items-center gap-2 text-sm'
+      }
+    >
+      {status === 'disabled' ? (
+        <MetricsInstructions />
+      ) : (
+        <p role="status" className="text-textMuted">
+          Metrics unavailable. Retrying…
+        </p>
+      )}
+      {key && (
+        <button
+          type="button"
+          aria-label="Dismiss metrics notice"
+          title="Dismiss metrics notice"
+          className={`text-textMuted hover:text-textPrimary hover:bg-surface/70 size-10 shrink-0 rounded-lg text-xl leading-none ${status === 'disabled' ? 'mt-1 mr-1 sm:mt-3.5' : ''}`}
+          onClick={() => {
+            setDismissed(true);
+            try {
+              localStorage.setItem(key, 'dismissed');
+            } catch {
+              // The notice stays hidden in this view when storage is unavailable.
+            }
+          }}
+        >
+          ×
+        </button>
+      )}
+    </div>
+  );
+}
+
+function MetricsInstructions() {
+  return (
+    <details className="group min-w-0 flex-1">
+      <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 [&::-webkit-details-marker]:hidden">
+        <span className="flex-1 basis-96">
+          <strong className="block font-semibold text-amber-300">Node metrics are disabled</strong>
+          <span className="text-textMuted mt-1 block">
+            Enable metrics to see the server version and node uptime, plus charts for CPU usage,
+            memory and disk space.
+          </span>
+        </span>
+        <span className="flex items-center gap-1.5 font-medium text-amber-300">
+          How to enable
+          <MetricIcon name="chevron" className="group-open:rotate-180" />
+        </span>
+      </summary>
+      <div className="text-textMuted space-y-2 px-4 pb-4">
+        <p>
+          Set the following in your node configuration file, then restart <code>bs</code>.
+        </p>
+        <pre className="bg-surface text-textPrimary rounded-lg px-3 py-2">
+          <code>{'[metrics]\nenable = true'}</code>
+        </pre>
+      </div>
+    </details>
+  );
 }
 
 // The node's metrics, by family.
@@ -69,10 +153,12 @@ export function Metrics({ metrics }: { metrics: Pick<WorkerMetricsStore, 'subscr
 
       {poll.status === 'failed' ? (
         <ErrorPanel title="Could not load metrics" error={poll.message} />
-      ) : poll.status !== 'ready' ? (
+      ) : poll.status === 'loading' ? (
         <p className="border-accent/30 bg-surface/80 text-textMuted rounded-2xl border p-5 text-sm">
-          {poll.status === 'loading' ? <Spinner label="Loading metrics…" /> : METRICS_DISABLED}
+          <Spinner label="Loading metrics…" />
         </p>
+      ) : poll.status === 'disabled' || poll.status === 'unavailable' ? (
+        <MetricsNotice status={poll.status} />
       ) : families.length === 0 ? (
         <p className="border-accent/30 bg-surface/80 text-textMuted rounded-2xl border p-5 text-sm">
           No metrics match.
